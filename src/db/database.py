@@ -5,6 +5,7 @@ Source: https://github.com/lerocha/chinook-database
 
 import json
 import sqlite3
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,8 @@ from urllib.request import urlopen
 
 from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.pool import StaticPool
+
+from src.utils.phone import normalize_phone
 
 # Pinned to a release so the data stays the same between runs.
 CHINOOK_VERSION = "v1.4.5"
@@ -23,6 +26,34 @@ CHINOOK_SQL_URL = (
 CHINOOK_SQL_PATH = (
     Path(__file__).resolve().parents[2] / "data" / f"Chinook_Sqlite_{CHINOOK_VERSION}.sql"
 )
+
+
+# Row counts for Chinook v1.4.5. Update these if CHINOOK_VERSION changes.
+EXPECTED_ROW_COUNTS = {
+    "Album": 347,
+    "Artist": 275,
+    "Customer": 59,
+    "Employee": 8,
+    "Genre": 25,
+    "Invoice": 412,
+    "InvoiceLine": 2240,
+    "MediaType": 5,
+    "Playlist": 18,
+    "PlaylistTrack": 8715,
+    "Track": 3503,
+}
+
+
+@dataclass(frozen=True)
+class DatabaseHealth:
+    """Result of verify_database."""
+
+    ok: bool
+    table_count: int
+    missing_tables: tuple[str, ...] = ()
+    # (table, expected rows, actual rows) for each table with the wrong count.
+    count_mismatches: tuple[tuple[str, int, int], ...] = ()
+    error: str | None = None
 
 
 def load_chinook_sql() -> str:
@@ -41,12 +72,24 @@ def load_chinook_sql() -> str:
     return CHINOOK_SQL_PATH.read_text(encoding="utf-8-sig")
 
 
+def _normalize_employee_phones(connection: sqlite3.Connection) -> None:
+    """Rewrite Employee.Phone in the +15551234567 format."""
+    rows = connection.execute(
+        "SELECT EmployeeId, Phone FROM Employee WHERE Phone IS NOT NULL"
+    ).fetchall()
+    connection.executemany(
+        "UPDATE Employee SET Phone = ? WHERE EmployeeId = ?",
+        [(normalize_phone(phone), employee_id) for employee_id, phone in rows],
+    )
+
+
 def create_chinook_engine() -> Engine:
     """Return a SQLAlchemy engine backed by an in-memory copy of Chinook."""
     script = load_chinook_sql()
 
     connection = sqlite3.connect(":memory:", check_same_thread=False)
     connection.executescript(script)
+    _normalize_employee_phones(connection)
     connection.commit()
 
     # An in-memory database lives only as long as its connection, so StaticPool
@@ -85,6 +128,53 @@ def execute_query(sql: str, params: dict[str, Any] | None = None) -> str:
 
     # default=str covers values JSON has no type for, such as BLOBs.
     return json.dumps(rows, ensure_ascii=False, default=str)
+
+
+def verify_database() -> DatabaseHealth:
+    """Startup check that the shared database has its tables and row counts.
+
+    Reports failures, including a failed load, in the result and does not raise,
+    so the caller decides whether to stop.
+    """
+    table_count = 0
+    try:
+        tables = set(inspect(get_engine()).get_table_names())
+        table_count = len(tables)
+
+        missing = tuple(sorted(EXPECTED_ROW_COUNTS.keys() - tables))
+        if missing:
+            return DatabaseHealth(
+                ok=False,
+                table_count=table_count,
+                missing_tables=missing,
+                error=f"Missing tables: {', '.join(missing)}",
+            )
+
+        # The tables can exist and still be empty or only partly loaded.
+        mismatches = []
+        for table, expected in EXPECTED_ROW_COUNTS.items():
+            # Table names cannot be bound parameters. These are our constants.
+            rows = json.loads(execute_query(f'SELECT COUNT(*) AS n FROM "{table}"'))
+            actual = rows[0]["n"]
+            if actual != expected:
+                mismatches.append((table, expected, actual))
+        if mismatches:
+            details = ", ".join(
+                f"{table} (expected {expected}, got {actual})"
+                for table, expected, actual in mismatches
+            )
+            return DatabaseHealth(
+                ok=False,
+                table_count=table_count,
+                count_mismatches=tuple(mismatches),
+                error=f"Wrong row counts: {details}",
+            )
+    except Exception as exc:  # a health check must report any failure
+        return DatabaseHealth(
+            ok=False, table_count=table_count, error=f"{type(exc).__name__}: {exc}"
+        )
+
+    return DatabaseHealth(ok=True, table_count=table_count)
 
 
 if __name__ == "__main__":
