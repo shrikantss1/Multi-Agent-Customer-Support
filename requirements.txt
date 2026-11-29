@@ -10,6 +10,9 @@ langchain-openai==1.8.5
 SQLAlchemy==2.1.9
 pydantic==2.14.4
 
+# Fuzzy matching
+rapidfuzz==3.14.6
+
 # UI
 gradio==6.32.0
 
