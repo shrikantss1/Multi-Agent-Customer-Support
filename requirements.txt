@@ -1,0 +1,18 @@
+# Python 3.12
+
+# Agent orchestration
+langgraph==1.2.24
+langgraph-supervisor==0.0.31
+langchain==1.5.2
+langchain-openai==1.8.5
+
+# Data (SQLite ships with Python's sqlite3 module, so it needs no package)
+SQLAlchemy==2.1.9
+pydantic==2.14.4
+
+# UI
+gradio==6.32.0
+
+# Config and testing
+python-dotenv==1.2.4
+pytest==9.2.0
