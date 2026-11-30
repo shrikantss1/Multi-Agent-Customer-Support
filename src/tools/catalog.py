@@ -7,6 +7,7 @@ from langchain_core.tools import tool
 from rapidfuzz import fuzz, process, utils
 
 from src.db.database import execute_query
+from src.tools.responses import invalid_input, not_found, parse_id
 
 # Minimum token_sort_ratio score (0-100) for a fuzzy match.
 FUZZY_SCORE_CUTOFF = 75
@@ -149,8 +150,8 @@ def search_albums_by_artist(artist_name: str) -> str:
     """Search the store's albums by artist name. Spelling can be approximate.
 
     Returns JSON with a `status`:
-    - "ok": one artist matched; `artist` and `albums` are set. `albums` can be
-      empty.
+    - "ok": one artist matched; `artist` and `albums` are set. If `albums` is
+      empty, `message` says so.
     - "ambiguous": several artists matched. Show the user every name in
       `candidates`, ask which one they mean, then call this tool again with
       that exact name. Do not choose for them.
@@ -159,8 +160,10 @@ def search_albums_by_artist(artist_name: str) -> str:
     artists = find_artists(artist_name)
 
     if not artists:
-        result = {"status": "not_found", "query": artist_name}
-    elif len(artists) > 1:
+        return not_found(
+            f"No albums found for artist: {artist_name}", query=artist_name
+        )
+    if len(artists) > 1:
         result = {"status": "ambiguous", "candidates": [a["Name"] for a in artists]}
     else:
         artist = artists[0]
@@ -175,6 +178,8 @@ def search_albums_by_artist(artist_name: str) -> str:
             "artist": artist["Name"],
             "albums": [album["Title"] for album in albums],
         }
+        if not albums:
+            result["message"] = f"No albums found for artist: {artist['Name']}"
 
     return json.dumps(result, ensure_ascii=False)
 
@@ -191,7 +196,7 @@ def search_songs_by_title(title: str) -> str:
     """
     track_ids = find_songs(title)
     if not track_ids:
-        return json.dumps({"status": "not_found", "query": title}, ensure_ascii=False)
+        return not_found(f"No songs found with title: {title}", query=title)
 
     shown = track_ids[:MAX_SONG_RESULTS]
     params = {f"id{i}": track_id for i, track_id in enumerate(shown)}
@@ -226,7 +231,8 @@ def search_tracks_by_artist(artist_name: str) -> str:
 
     Returns JSON with a `status`:
     - "ok": `total_tracks` counts all the artist's tracks and `tracks` is a
-      sample of up to 20, spread across albums.
+      sample of up to 20, spread across albums. If there are none, `message`
+      says so.
     - "ambiguous": several artists matched. Show the user every name in
       `candidates`, ask which one they mean, then call this tool again with
       that exact name. Do not choose for them.
@@ -234,8 +240,8 @@ def search_tracks_by_artist(artist_name: str) -> str:
     """
     artists = find_artists(artist_name)
     if not artists:
-        return json.dumps(
-            {"status": "not_found", "query": artist_name}, ensure_ascii=False
+        return not_found(
+            f"No tracks found for artist: {artist_name}", query=artist_name
         )
     if len(artists) > 1:
         return json.dumps(
@@ -261,10 +267,15 @@ def search_tracks_by_artist(artist_name: str) -> str:
     for row in rows:
         del row["total"], row["n"]
 
-    return json.dumps(
-        {"status": "ok", "artist": artist["Name"], "total_tracks": total, "tracks": rows},
-        ensure_ascii=False,
-    )
+    result = {
+        "status": "ok",
+        "artist": artist["Name"],
+        "total_tracks": total,
+        "tracks": rows,
+    }
+    if not rows:
+        result["message"] = f"No tracks found for artist: {artist['Name']}"
+    return json.dumps(result, ensure_ascii=False)
 
 
 @tool
@@ -280,9 +291,10 @@ def browse_songs_by_genre(genre: str) -> str:
     genres = _find_by_name(genre_sql, genre)
     if not genres:
         available = sorted(row["name"] for row in json.loads(execute_query(genre_sql)))
-        return json.dumps(
-            {"status": "not_found", "query": genre, "available_genres": available},
-            ensure_ascii=False,
+        return not_found(
+            f"No songs found for genre: {genre}",
+            query=genre,
+            available_genres=available,
         )
 
     # n = 1 keeps a single track per artist.
@@ -290,7 +302,7 @@ def browse_songs_by_genre(genre: str) -> str:
         execute_query(
             "WITH ranked AS ("
             "SELECT t.TrackId AS track_id, t.Name AS title, ar.Name AS artist, "
-            "al.Title AS album, "
+            "al.Title AS album, ar.ArtistId AS artist_id, "
             "ROW_NUMBER() OVER (PARTITION BY ar.ArtistId ORDER BY t.TrackId) AS n, "
             "COUNT(*) OVER (PARTITION BY ar.ArtistId) AS artist_tracks "
             "FROM Track t "
@@ -298,7 +310,7 @@ def browse_songs_by_genre(genre: str) -> str:
             "JOIN Artist ar ON ar.ArtistId = al.ArtistId "
             "WHERE t.GenreId = :genre_id) "
             "SELECT track_id, title, artist, album FROM ranked WHERE n = 1 "
-            "ORDER BY artist_tracks DESC, artist LIMIT :limit",
+            "ORDER BY artist_tracks DESC, artist, artist_id LIMIT :limit",
             {"genre_id": genres[0]["id"], "limit": MAX_GENRE_TRACKS},
         )
     )
@@ -309,14 +321,19 @@ def browse_songs_by_genre(genre: str) -> str:
 
 
 @tool
-def get_track_details(track_id: int) -> str:
+def get_track_details(track_id: str) -> str:
     """Get the full details of one track by its ID.
 
     Returns JSON with a `status`:
     - "ok": `track` holds the title, artist, album, genre, media type,
       composer, duration, file size and price. Unknown values are null.
     - "not_found": no track has that ID.
+    - "invalid_input": the ID is not a positive whole number.
     """
+    number = parse_id(track_id)
+    if number is None:
+        return invalid_input("track_id", track_id)
+
     rows = json.loads(
         execute_query(
             "SELECT t.TrackId AS track_id, t.Name AS title, ar.Name AS artist, "
@@ -329,10 +346,10 @@ def get_track_details(track_id: int) -> str:
             "LEFT JOIN Genre g ON g.GenreId = t.GenreId "
             "LEFT JOIN MediaType m ON m.MediaTypeId = t.MediaTypeId "
             "WHERE t.TrackId = :track_id",
-            {"track_id": track_id},
+            {"track_id": number},
         )
     )
     if not rows:
-        return json.dumps({"status": "not_found", "track_id": track_id})
+        return not_found(f"No track found with ID: {number}", track_id=number)
 
     return json.dumps({"status": "ok", "track": rows[0]}, ensure_ascii=False)
