@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from src.db import database
 from src.tools.catalog import (
     browse_songs_by_genre,
     find_artists,
@@ -176,7 +177,7 @@ def test_unknown_genre_lists_the_valid_ones():
 
 
 def test_track_details():
-    assert call(get_track_details, track_id=1) == {
+    assert call(get_track_details, track_id="1") == {
         "status": "ok",
         "track": {
             "track_id": 1,
@@ -193,6 +194,63 @@ def test_track_details():
     }
 
 
-@pytest.mark.parametrize("track_id", [0, -1, 999999])
+@pytest.mark.parametrize("track_id", ["999999", str(2**63 - 1)])
 def test_unknown_track(track_id):
-    assert call(get_track_details, track_id=track_id)["status"] == "not_found"
+    result = call(get_track_details, track_id=track_id)
+    assert result["status"] == "not_found"
+    assert result["message"] == f"No track found with ID: {track_id}"
+
+
+@pytest.mark.parametrize(
+    "track_id", ["abc", "", "  ", "0", "-1", "1.5", "1 OR 1=1", "9" * 19, "9" * 5000]
+)
+def test_invalid_track_id(track_id):
+    result = call(get_track_details, track_id=track_id)
+    assert result["status"] == "invalid_input"
+    assert "track_id" in result["message"]
+
+
+@pytest.mark.parametrize(
+    "tool, argument, message",
+    [
+        (search_albums_by_artist, "artist_name", "No albums found for artist: XYZQ"),
+        (search_tracks_by_artist, "artist_name", "No tracks found for artist: XYZQ"),
+        (search_songs_by_title, "title", "No songs found with title: XYZQ"),
+        (browse_songs_by_genre, "genre", "No songs found for genre: XYZQ"),
+    ],
+)
+def test_not_found_message(tool, argument, message):
+    result = call(tool, **{argument: "XYZQ"})
+    assert result["status"] == "not_found"
+    assert result["message"] == message
+
+
+def test_artist_without_albums_has_a_message():
+    result = search("Milton Nascimento & Bebeto")
+    assert result["albums"] == []
+    assert result["message"] == "No albums found for artist: Milton Nascimento & Bebeto"
+
+
+@pytest.mark.parametrize("genre", ["Rock", "Jazz", "Latin", "Opera"])
+def test_genre_results_are_the_same_on_every_call(genre):
+    first = browse_songs_by_genre.invoke({"genre": genre})
+    assert all(browse_songs_by_genre.invoke({"genre": genre}) == first for _ in range(5))
+
+    # A freshly loaded database gives the same answer too.
+    database.get_engine.cache_clear()
+    assert browse_songs_by_genre.invoke({"genre": genre}) == first
+
+
+def test_genre_picks_each_artists_first_track():
+    for track in call(browse_songs_by_genre, genre="Rock")["tracks"]:
+        first = json.loads(
+            database.execute_query(
+                "SELECT MIN(t.TrackId) AS id FROM Track t "
+                "JOIN Album al ON al.AlbumId = t.AlbumId "
+                "JOIN Artist ar ON ar.ArtistId = al.ArtistId "
+                "JOIN Genre g ON g.GenreId = t.GenreId "
+                "WHERE ar.Name = :artist AND g.Name = 'Rock'",
+                {"artist": track["artist"]},
+            )
+        )[0]["id"]
+        assert track["track_id"] == first
