@@ -1,16 +1,18 @@
 """Invoice tools.
 
-Every tool takes a customer_id and only returns that customer's data. The
-caller must make sure the ID belongs to the person asking: these tools do not
-verify identity.
+Every tool only returns the signed-in customer's data. The customer ID is not
+a tool argument, so the model cannot choose or change it: it comes from the
+CustomerContext the agent is run with. The caller must build that context from
+the authenticated session, because these tools do not verify identity.
 """
 
 import json
 from typing import Any
 
-from langchain_core.tools import tool
+from langchain.tools import ToolRuntime, tool
 
 from src.db.database import execute_query
+from src.tools.context import CustomerContext, current_customer_id
 from src.tools.responses import invalid_input, not_found, parse_id
 
 
@@ -54,18 +56,15 @@ def _invoice_not_found(customer_id: int, invoice_id: int) -> str:
 
 
 @tool
-def get_customer_invoices(customer_id: str) -> str:
-    """Get all of a customer's invoices, most recent first.
+def get_customer_invoices(runtime: ToolRuntime[CustomerContext]) -> str:
+    """Get all of the signed-in customer's invoices, most recent first.
 
     Returns JSON with a `status`:
     - "ok": `invoices` lists each invoice's ID, date and total. If there are
       none, `message` says so.
-    - "not_found": no customer has that ID.
-    - "invalid_input": the ID is not a positive whole number.
+    - "not_found": the signed-in customer no longer exists.
     """
-    customer = parse_id(customer_id)
-    if customer is None:
-        return invalid_input("customer_id", customer_id)
+    customer = current_customer_id(runtime)
     if not _customer_exists(customer):
         return _customer_not_found(customer)
 
@@ -82,8 +81,8 @@ def get_customer_invoices(customer_id: str) -> str:
 
 
 @tool
-def get_purchased_tracks(customer_id: str) -> str:
-    """Get every track a customer has bought, highest unit price first.
+def get_purchased_tracks(runtime: ToolRuntime[CustomerContext]) -> str:
+    """Get every track the signed-in customer has bought, highest unit price first.
 
     Each entry is one purchased track, not a whole invoice. Tracks with the
     same price are listed most recent purchase first.
@@ -91,12 +90,9 @@ def get_purchased_tracks(customer_id: str) -> str:
     Returns JSON with a `status`:
     - "ok": `tracks` lists each track with the price paid and its invoice. If
       there are none, `message` says so.
-    - "not_found": no customer has that ID.
-    - "invalid_input": the ID is not a positive whole number.
+    - "not_found": the signed-in customer no longer exists.
     """
-    customer = parse_id(customer_id)
-    if customer is None:
-        return invalid_input("customer_id", customer_id)
+    customer = current_customer_id(runtime)
     if not _customer_exists(customer):
         return _customer_not_found(customer)
 
@@ -121,8 +117,10 @@ def get_purchased_tracks(customer_id: str) -> str:
 
 
 @tool
-def get_invoice_support_rep(customer_id: str, invoice_id: str) -> str:
-    """Find the support rep for one of a customer's invoices.
+def get_invoice_support_rep(
+    invoice_id: str, runtime: ToolRuntime[CustomerContext]
+) -> str:
+    """Find the support rep for one of the signed-in customer's invoices.
 
     The store assigns reps to customers, so this is the customer's current rep.
 
@@ -130,11 +128,9 @@ def get_invoice_support_rep(customer_id: str, invoice_id: str) -> str:
     - "ok": `support_rep` has the rep's name, title, email and phone.
     - "no_support_rep": the customer has no rep assigned.
     - "not_found": the customer has no invoice with that ID.
-    - "invalid_input": an ID is not a positive whole number.
+    - "invalid_input": the invoice ID is not a positive whole number.
     """
-    customer = parse_id(customer_id)
-    if customer is None:
-        return invalid_input("customer_id", customer_id)
+    customer = current_customer_id(runtime)
     invoice_number = parse_id(invoice_id)
     if invoice_number is None:
         return invalid_input("invoice_id", invoice_id)
@@ -164,18 +160,18 @@ def get_invoice_support_rep(customer_id: str, invoice_id: str) -> str:
 
 
 @tool
-def get_invoice_line_items(customer_id: str, invoice_id: str) -> str:
-    """Get the detailed line items of one of a customer's invoices.
+def get_invoice_line_items(
+    invoice_id: str, runtime: ToolRuntime[CustomerContext]
+) -> str:
+    """Get the detailed line items of one of the signed-in customer's invoices.
 
     Returns JSON with a `status`:
     - "ok": `invoice` has the date and total, and `line_items` lists each track
       with its artist, album, unit price, quantity and line total.
     - "not_found": the customer has no invoice with that ID.
-    - "invalid_input": an ID is not a positive whole number.
+    - "invalid_input": the invoice ID is not a positive whole number.
     """
-    customer = parse_id(customer_id)
-    if customer is None:
-        return invalid_input("customer_id", customer_id)
+    customer = current_customer_id(runtime)
     invoice_number = parse_id(invoice_id)
     if invoice_number is None:
         return invalid_input("invoice_id", invoice_id)
