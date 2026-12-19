@@ -10,8 +10,8 @@ from langgraph.graph import END, START, StateGraph
 
 from src.db.database import execute_query
 from src.schemas import UserInput
+from src.agents.state import VerificationState
 from src.verification import (
-    VerificationState,
     find_customer_ids,
     make_verify_node,
 )

@@ -1,94 +1,113 @@
-"""Tool tester: a small Gradio UI to call the agent tools by hand.
+"""Chat UI for the music catalog agent.
 
-Run with `python app.py`. It needs no API key because no LLM is involved yet.
+Run with `python app.py`. The UI only sends messages to the agent built in
+src/agents/graph.py. It never calls a tool itself. It needs an API key in .env.
 """
 
-import json
 import sys
 
 import gradio as gr
-from langchain_core.messages import AIMessage
-from langgraph.graph import START, MessagesState, StateGraph
-from langgraph.prebuilt import ToolNode
+from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.types import Command
+from langchain_openai import ChatOpenAI
+from langsmith import uuid7
 
-from src.config import DEFAULT_PORT
+from src.agents.graph import build_music_agent
+from src.config import load_settings
 from src.db.database import verify_database
-from src.tools.context import CustomerContext
-from src.tools.registry import ALL_TOOLS
+from src.config import llm
+import uuid
 
-TOOLS = {t.name: t for t in ALL_TOOLS}
-# The tools that read the signed-in customer's ID from the context.
-CUSTOMER_TOOLS = {name for name, t in TOOLS.items() if "runtime" in t.get_input_schema().model_fields}
+class DigitalMusicAssistant:
+    """Chat assistant for the digital music store, with a Gradio UI and a terminal loop."""
 
+    def __init__(self, settings):
+        self.threads: dict[str, str] = {}
+        # Threads whose run is paused, waiting for the user to answer a question.
+        self.waiting: set[str] = set()
 
-def _template(name: str) -> str:
-    """A JSON object with an empty value for each of the tool's arguments."""
-    return json.dumps({arg: "" for arg in TOOLS[name].args}, indent=2)
+        self.agent = build_music_agent()
+        self.thread_id = uuid.uuid4().hex
 
-
-def describe(name: str) -> tuple[str, str]:
-    """Return the tool's description and a blank arguments template."""
-    return TOOLS[name].description, _template(name)
-
-
-def _invoke_as_customer(tool, args: dict, customer_id: float | None) -> str:
-    """Run a tool that needs the signed-in customer, through a one-node graph."""
-    context = CustomerContext(int(customer_id or 0))
-    graph = StateGraph(MessagesState, context_schema=CustomerContext)
-    graph.add_node("tools", ToolNode([tool]))
-    graph.add_edge(START, "tools")
-    call = {"name": tool.name, "args": args, "id": "tester"}
-    reply = graph.compile().invoke(
-        {"messages": [AIMessage(content="", tool_calls=[call])]}, context=context
-    )
-    return reply["messages"][-1].content
-
-
-def run_tool(name: str, raw_args: str, customer_id: float | None) -> str:
-    """Call the tool with the JSON arguments and pretty-print its JSON reply.
-
-    `customer_id` plays the signed-in customer. The model never sets it.
-    """
-    try:
-        args = json.loads(raw_args)
-        if not isinstance(args, dict):
-            raise ValueError("Arguments must be a JSON object")
-    except ValueError as exc:
-        return f"Bad arguments: {exc}"
-
-    try:
-        if name in CUSTOMER_TOOLS:
-            result = _invoke_as_customer(TOOLS[name], args, customer_id)
-        else:
-            result = TOOLS[name].invoke(args)
-    except Exception as exc:  # show any failure in the UI instead of crashing
-        return f"{type(exc).__name__}: {exc}"
-
-    try:
-        return json.dumps(json.loads(result), indent=2, ensure_ascii=False)
-    except (TypeError, ValueError):
-        return str(result)
-
-
-def build_ui() -> gr.Blocks:
-    first = next(iter(TOOLS))
-    description, template = describe(first)
-
-    with gr.Blocks(title="Tool tester") as demo:
-        gr.Markdown("# Music store tool tester\nPick a tool, fill in its arguments, run it.")
-        tool_name = gr.Dropdown(list(TOOLS), value=first, label="Tool")
-        tool_description = gr.Textbox(description, label="Description", interactive=False, lines=4)
-        customer = gr.Number(
-            5, precision=0, minimum=1, label="Signed-in customer ID (invoice tools only)"
+    @staticmethod
+    def _text(content) -> str:
+        """The plain text of a message, whether content is a string or a list of parts."""
+        if isinstance(content, str):
+            return content
+        return "".join(
+            part if isinstance(part, str) else part.get("text", "")
+            for part in content
+            if isinstance(part, (str, dict))
         )
-        args = gr.Code(template, language="json", label="Arguments (JSON)")
-        run = gr.Button("Run", variant="primary")
-        output = gr.Code(label="Result", language="json", interactive=False)
 
-        tool_name.change(describe, tool_name, [tool_description, args])
-        run.click(run_tool, [tool_name, args, customer], output)
-    return demo
 
+    def query(self, text: str, thread_id: str | None = None) -> str:
+        """Send one message to the agent and return its answer.
+
+        `thread_id` picks the conversation. It defaults to the terminal session's.
+        """
+        thread_id = thread_id or self.thread_id
+        config = {"configurable": {"thread_id": thread_id}}
+
+        if thread_id in self.waiting:
+            # The graph paused to ask something, so this message is the answer.
+            self.waiting.discard(thread_id)
+            result = self.agent.invoke(Command(resume=text), config)
+        else:
+            result = self.agent.invoke(
+                {"messages": [HumanMessage(content=text)], "user_query": text},
+                config,
+            )
+
+        # The graph paused to ask the user something (human in the loop).
+        pending = result.get("__interrupt__")
+        if pending:
+            self.waiting.add(thread_id)
+            question = pending[0].value
+            return question["question"] if isinstance(question, dict) else str(question)
+
+        answer = result.get("final_answer", "")
+        if not answer:
+            answer = "Sorry, I wasn't able to process that. Could you try rephrasing?"
+        return answer
+
+    def chat(self, message: str, history: list[dict], request: gr.Request = None) -> str:
+        """The chat function for Gradio, bound to the compiled agent."""
+        session = getattr(request, "session_hash", None) or "default"
+        print("Session: ", session)
+        # An empty history means a new conversation (first load or chat cleared).
+        if not history or session not in self.threads:
+            self.threads[session] = str(uuid7())
+        thread_id = self.threads[session]
+
+        # The graph's checkpointer keeps the conversation for this thread, so
+        # only the new message is sent. Gradio's `history` is not replayed.
+        try:
+            return self.query(message, thread_id)
+        except Exception as exc:  # show any failure in the chat instead of crashing
+            return f"Sorry, something went wrong ({type(exc).__name__}): {exc}"
+
+    def build_ui(self) -> gr.ChatInterface:
+        return gr.ChatInterface(
+            self.chat,
+            title="Music store assistant",
+            description="Ask about artists, albums, songs and genres in our catalog.",
+            examples=["What albums does Led Zeppelin have?", "Show me some jazz songs"],
+        )
+
+
+    def loop(self):
+        print("Digital Music Store Assistant (type 'quit' to exit) \n")
+        while True:
+            try:
+                user_input = input("You:")
+            except (EOFError, KeyboardInterrupt):
+                break
+            if not user_input or user_input.lower() in ("quit", "exit", "bye"):
+                print("Goodbye!")
+                break
+            answer = self.query(user_input)
+            print(f"\n Assistant: {answer}")
 
 def main() -> int:
     health = verify_database()
@@ -97,9 +116,15 @@ def main() -> int:
         return 1
     print(f"Database OK ({health.table_count} tables)")
 
-    build_ui().launch(server_port=DEFAULT_PORT)
+    try:
+        settings = load_settings()
+    except ValueError as exc:
+        print(f"Settings error: {exc}", file=sys.stderr)
+        return 1
+
+    assistance = DigitalMusicAssistant(settings)
+    assistance.loop()
     return 0
 
-
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
