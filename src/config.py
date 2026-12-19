@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
+from langchain_openai import ChatOpenAI
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 DEFAULT_TEMPERATURE = 0.0
@@ -62,6 +63,7 @@ def load_settings(env_file: Path = ENV_FILE) -> Settings:
     if not 1 <= port <= 65535:
         raise ValueError(f"PORT must be between 1 and 65535: {port}")
 
+
     return Settings(
         api_key=api_key,
         model_name=model_name,
@@ -69,3 +71,10 @@ def load_settings(env_file: Path = ENV_FILE) -> Settings:
         api_base_url=_read("OPENAI_BASE_URL"),
         port=port,
     )
+
+settings = load_settings()
+
+llm = ChatOpenAI(
+    model=settings.model_name,
+    api_key=settings.api_key
+)
