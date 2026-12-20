@@ -1,6 +1,7 @@
 
 
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import tools_condition
@@ -18,12 +19,16 @@ from src.agents.synthesizer import synthesizer_node
 from src.config import llm
 from src.verification import build_extractor, make_verify_node
 
-def build_music_agent(store: BaseStore | None = None):
+def build_music_agent(
+    store: BaseStore | None = None,
+    checkpointer: BaseCheckpointSaver | None = None,
+):
     """Return a graph that answers questions about the music catalog.
 
     `store` keeps each verified customer's saved preferences across
-    conversations. It defaults to an in-memory store, which is lost when the
-    program stops. Pass a persistent store to keep preferences for good.
+    conversations and `checkpointer` snapshots each conversation thread. Both
+    default to in-memory versions, which are lost when the program stops. Pass
+    Postgres-backed ones (see src/persistence.py) to keep them for good.
     """
     graph = StateGraph(MusicStoreState)
     # Looks for an email, phone number or customer ID in the message and, if it
@@ -46,7 +51,7 @@ def build_music_agent(store: BaseStore | None = None):
 
     graph.add_edge("synthesizer", "create_memory")
     graph.add_edge("create_memory", END)
-    compiled = graph.compile(checkpointer=InMemorySaver(), store=store or InMemoryStore())
+    compiled = graph.compile(checkpointer=checkpointer or InMemorySaver(), store=store or InMemoryStore())
     return compiled
 
 
