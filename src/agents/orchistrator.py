@@ -84,7 +84,8 @@ def orchistrator_node(state: MusicStoreState) -> Command[Literal['music_catalog'
         targets.append(Send(task.task, {
             "messages": state.get('messages',[]),
             "user_query": task.user_query,
-            "customer_id": state.get('customer_id')
+            "customer_id": state.get('customer_id'),
+            "user_preferences": state.get('user_preferences', "")
         }
         ))
 
