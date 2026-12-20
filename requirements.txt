@@ -9,6 +9,10 @@ langchain-openai==1.8.5
 # Tracing and evaluation
 langsmith==0.16.2
 
+# Persistence (Postgres checkpoints and memory store)
+langgraph-checkpoint-postgres==3.3.0
+psycopg[binary,pool]==3.3.10
+
 # Data (SQLite ships with Python's sqlite3 module, so it needs no package)
 SQLAlchemy==2.1.9
 pydantic==2.14.4

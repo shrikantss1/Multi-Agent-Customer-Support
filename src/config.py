@@ -22,6 +22,7 @@ class Settings:
     temperature: float
     api_base_url: str | None  # None means the provider's default
     port: int
+    database_url: str | None  # None means in-memory snapshots and memory
 
 
 def _read(*names: str) -> str | None:
@@ -70,6 +71,7 @@ def load_settings(env_file: Path = ENV_FILE) -> Settings:
         temperature=temperature,
         api_base_url=_read("OPENAI_BASE_URL"),
         port=port,
+        database_url=_read("DATABASE_URL"),
     )
 
 settings = load_settings()

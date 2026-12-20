@@ -1,0 +1,15 @@
+services:
+  postgres:
+    build: ./docker/postgres
+    image: music-assistant-postgres:17
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_USER: ${POSTGRES_USER:-assistant}
+      POSTGRES_DB: ${POSTGRES_DB:-music_assistant}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"  # local only
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:

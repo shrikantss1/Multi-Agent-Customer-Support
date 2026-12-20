@@ -351,13 +351,43 @@ scripted fake models and check invariants (the injected text never reaches the
 privileged model, the quarantined model has no tools, every tool call uses the
 verified customer ID), so they need no API key.
 
+## Persistence
+
+Conversation snapshots (LangGraph checkpoints), long-term memory and the
+conversation history are stored in Postgres. Set `POSTGRES_PASSWORD` and `DATABASE_URL` in `.env` (see
+`.env.example`), then:
+
+```
+docker compose up -d --build postgres   # builds docker/postgres/Dockerfile
+python app.py -ui
+```
+
+The app creates its tables on startup and exits with an error if the database
+cannot be reached. Data lives in the `pgdata` Docker volume; `docker compose
+down -v` deletes it. Leave `DATABASE_URL` blank to use in-memory storage.
+
+### Conversation history
+
+Every customer message and final answer is saved in `chat_sessions` →
+`chat_conversations` → `chat_messages` (see `src/history.py`). Tool results are
+not saved. Emails and phone numbers are replaced with `[email]` and `[phone]`
+before saving (`src/redaction.py`); the agent itself still sees the real text.
+A conversation has no customer until verification succeeds, then it is linked.
+
+In the web UI the 🕘 button opens a read-only list of the verified customer's
+previous conversations. It stays empty until the customer has verified in the
+current chat, and a customer can only open their own conversations.
+
+To run the Postgres tests: `TEST_DATABASE_URL=postgresql://... pytest tests/test_history.py`.
+
 ## Known limits
 
 - The Gradio UI binds to the local machine only and has no login. It is meant
   for local use, not for exposing to the internet.
-- The checkpointer and the default memory store are in memory, so conversations
-  and saved preferences are lost on restart. `build_music_agent(store=...)`
-  accepts a persistent store.
+- The phone redaction errs towards over-redacting: a year range such as
+  "1999-2005" is stored as `[phone]`.
+- Without `DATABASE_URL` the checkpointer and memory store are in memory, so
+  conversations and saved preferences are lost on restart (see Persistence).
 - The dual-LLM split adds one model call per request that uses tools.
 - The workers cannot reason over free text in tool results (for example, picking
   the closest album name). IDs, numbers and dates are visible to them, and the
