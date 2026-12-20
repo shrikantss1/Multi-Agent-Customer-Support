@@ -13,6 +13,7 @@ in the database cannot make the agents do something they should not.
 - [How a request flows](#how-a-request-flows)
 - [Prompt-injection defence](#prompt-injection-defence)
 - [Memory](#memory)
+- [Persistence](#persistence)
 - [Tool resilience](#tool-resilience)
 - [Tools](#tools)
 - [Project layout](#project-layout)
@@ -31,6 +32,9 @@ cp .env.example .env        # then set OPENAI_API_KEY and LLM_MODEL
 python app.py -cli          # terminal chat
 python app.py -ui           # web chat UI (Gradio)
 ```
+
+By default snapshots, memory and history are kept in memory. To keep them in
+Postgres, see [Persistence](#persistence).
 
 `app.py` needs exactly one of the two flags and prints a usage error without
 one.
@@ -57,8 +61,9 @@ use another port.
 ## Graph hierarchy
 
 The top-level graph is built in [`src/agents/graph.py`](src/agents/graph.py)
-(`build_music_agent`) and compiled with an in-memory checkpointer, so a
-conversation is kept per `thread_id`.
+(`build_music_agent`) and compiled with a checkpointer (Postgres, or in memory
+without `DATABASE_URL`; see [Persistence](#persistence)), so a conversation is
+kept per `thread_id`.
 
 ```mermaid
 flowchart TD
@@ -295,15 +300,110 @@ return the signed-in customer's data:
 All tools return JSON with a `status` (`ok`, `not_found`, `ambiguous`,
 `invalid_input`, `no_support_rep` or `unavailable`).
 
+## Persistence
+
+Three things are stored, all in one Postgres database when `DATABASE_URL` is
+set. `open_persistence()` in [`src/persistence.py`](src/persistence.py) opens a
+connection pool (Gradio serves requests on threads), creates the tables on
+startup (safe to repeat) and hands the app three objects:
+
+| What | Object | Tables | Used for |
+|---|---|---|---|
+| Snapshots | LangGraph `PostgresSaver` (checkpointer) | `checkpoints`, `checkpoint_writes`, `checkpoint_blobs`, `checkpoint_migrations` | The state of each conversation thread after every step, so a thread resumes where it stopped, including a paused verification question. |
+| Long-term memory | LangGraph `PostgresStore` | `store`, `store_migrations` | Each verified customer's saved music preferences (see [Memory](#memory)). |
+| History | `PostgresHistory` ([`src/history.py`](src/history.py)) | `chat_sessions`, `chat_conversations`, `chat_messages` | A readable record of what was said, for the history panel. |
+
+Snapshots are LangGraph's internal state, keyed by thread and not queryable by
+customer, so the history is a separate, plain record.
+
+Without `DATABASE_URL` all three are in memory and lost when the program stops.
+That is what the tests use. If `DATABASE_URL` is set but Postgres cannot be
+reached, `app.py` exits with a "Persistence error" instead of quietly falling
+back to memory.
+
+### Running Postgres
+
+The image is built from [`docker/postgres/Dockerfile`](docker/postgres/Dockerfile)
+(`postgres:17-alpine` plus a healthcheck). It has no default password, so it
+will not start without one.
+
+```bash
+# in .env
+POSTGRES_PASSWORD=choose-a-password
+DATABASE_URL=postgresql://assistant:choose-a-password@localhost:5432/music_assistant
+
+docker compose up -d --build postgres   # wait for "healthy" in `docker compose ps`
+python app.py -ui
+```
+
+The container listens on `127.0.0.1` only. Data lives in the `pgdata` Docker
+volume: `docker compose stop postgres` keeps it, `docker compose down -v`
+deletes it. If port 5432 is taken, set `POSTGRES_PORT` and use it in the URL.
+
+### Conversation history
+
+Shape: a customer has many sessions (one browser visit or terminal run), a
+session has many conversations (one LangGraph thread), and a conversation has
+many messages.
+
+```text
+chat_sessions       id, customer_id, channel (ui|cli), started_at
+chat_conversations  id (= thread_id), session_id, customer_id, title,
+                    message_count, started_at, last_active_at
+chat_messages       conversation_id, seq, role (customer|assistant), content,
+                    created_at
+```
+
+- Only customer messages and final answers are saved, never tool results. The
+  write happens in `app.py` after each turn. A failed write is logged and the
+  reply is unaffected.
+- A customer is unknown until verification succeeds, so `customer_id` starts
+  empty. When the graph returns a verified ID, the conversation (and the session,
+  if it has none yet) is linked, which also claims the earlier messages. A
+  conversation is never reassigned to another customer.
+- `customer_id` has no foreign key: customers live in the SQLite Chinook
+  database, which Postgres cannot check.
+- Emails and phone numbers are replaced with `[email]` and `[phone]` before
+  saving ([`src/redaction.py`](src/redaction.py)), in messages and in titles.
+  The agent itself still sees the real text, because it needs it to verify the
+  customer. The phone pattern errs towards over-redacting.
+- Reads are always by verified customer ID, and the ownership check is part of
+  the SQL query.
+
+### History in the web UI
+
+The 🕘 button next to the title opens a panel on the right with a dropdown of
+the customer's previous conversations (title and time, newest first). Picking
+one shows its messages, read only.
+
+The panel stays empty, with a prompt to verify, until the customer has verified
+in the current chat. A customer can only open their own conversations.
+
+### Tests
+
+The history tests run on both the in-memory and the Postgres implementation;
+the Postgres run is skipped unless a database is given (it creates the `chat_*`
+tables there):
+
+```bash
+TEST_DATABASE_URL=postgresql://assistant:<password>@localhost:5432/music_assistant \
+  python -m pytest -q tests/test_history.py
+```
+
 ## Project layout
 
 ```text
 app.py                      chat assistant (-cli terminal loop, -ui Gradio chat)
+docker-compose.yml          Postgres service
+docker/postgres/Dockerfile  Postgres image
 src/
   config.py                 settings from .env, shared `llm`
   schemas.py                UserInput: the identifier extracted from a message
   verification.py           verify node: extract an identifier, look it up
   memory.py                 UserProfile, profile store helpers, extraction prompt
+  persistence.py            open_persistence: Postgres checkpointer, store, history
+  history.py                conversation history (Postgres and in-memory)
+  redaction.py              removes emails and phone numbers before storing
   quarantine.py             dual LLM: redaction, middleware, worker output, Q reply
   prompts.py                untrusted-text tagging and shared rules
   resilience.py             timeout, retry with backoff, circuit breaker
@@ -335,6 +435,9 @@ Set in `.env` (see `.env.example`) or in the environment:
 | `TEMPERATURE` | no | `0` | 0 to 2. |
 | `OPENAI_BASE_URL` | no | OpenAI API | Another OpenAI-compatible server. |
 | `PORT` | no | `7860` | Gradio port. |
+| `DATABASE_URL` | no | in-memory | Postgres URL for snapshots, memory and history. |
+| `POSTGRES_PASSWORD` | for Docker | | Password for the Postgres container. Use the same one in `DATABASE_URL`. |
+| `POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_PORT` | no | `assistant`, `music_assistant`, `5432` | Container settings. |
 
 `src/config.py` builds the shared `llm` when it is imported, so importing it
 needs a valid `.env`. Never commit `.env`.
@@ -346,39 +449,11 @@ python -m pytest -q
 ```
 
 The suite covers the database, tools, registry, verification, schemas, phone
-parsing, resilience and the prompt-injection defence. The injection tests use
+parsing, resilience, redaction, conversation history and the
+prompt-injection defence. The injection tests use
 scripted fake models and check invariants (the injected text never reaches the
 privileged model, the quarantined model has no tools, every tool call uses the
 verified customer ID), so they need no API key.
-
-## Persistence
-
-Conversation snapshots (LangGraph checkpoints), long-term memory and the
-conversation history are stored in Postgres. Set `POSTGRES_PASSWORD` and `DATABASE_URL` in `.env` (see
-`.env.example`), then:
-
-```
-docker compose up -d --build postgres   # builds docker/postgres/Dockerfile
-python app.py -ui
-```
-
-The app creates its tables on startup and exits with an error if the database
-cannot be reached. Data lives in the `pgdata` Docker volume; `docker compose
-down -v` deletes it. Leave `DATABASE_URL` blank to use in-memory storage.
-
-### Conversation history
-
-Every customer message and final answer is saved in `chat_sessions` →
-`chat_conversations` → `chat_messages` (see `src/history.py`). Tool results are
-not saved. Emails and phone numbers are replaced with `[email]` and `[phone]`
-before saving (`src/redaction.py`); the agent itself still sees the real text.
-A conversation has no customer until verification succeeds, then it is linked.
-
-In the web UI the 🕘 button opens a read-only list of the verified customer's
-previous conversations. It stays empty until the customer has verified in the
-current chat, and a customer can only open their own conversations.
-
-To run the Postgres tests: `TEST_DATABASE_URL=postgresql://... pytest tests/test_history.py`.
 
 ## Known limits
 
@@ -386,6 +461,8 @@ To run the Postgres tests: `TEST_DATABASE_URL=postgresql://... pytest tests/test
   for local use, not for exposing to the internet.
 - The phone redaction errs towards over-redacting: a year range such as
   "1999-2005" is stored as `[phone]`.
+- History is kept until you delete it: there is no retention period or delete
+  feature yet.
 - Without `DATABASE_URL` the checkpointer and memory store are in memory, so
   conversations and saved preferences are lost on restart (see Persistence).
 - The dual-LLM split adds one model call per request that uses tools.
