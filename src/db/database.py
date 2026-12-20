@@ -14,6 +14,7 @@ from urllib.request import urlopen
 from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.pool import StaticPool
 
+from src.resilience import resilient
 from src.utils.phone import normalize_phone
 
 # Pinned to a release so the data stays the same between runs.
@@ -104,6 +105,7 @@ def get_engine() -> Engine:
     return create_chinook_engine()
 
 
+@resilient("database")
 def execute_query(sql: str, params: dict[str, Any] | None = None) -> str:
     """Run a query and return its rows as a JSON array of objects.
 

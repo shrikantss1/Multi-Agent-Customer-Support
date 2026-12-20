@@ -12,6 +12,7 @@ from typing import Any
 from langchain.tools import ToolRuntime, tool
 
 from src.db.database import execute_query
+from src.resilience import handle_unavailable
 from src.tools.context import CustomerContext, current_customer_id
 from src.tools.responses import invalid_input, not_found, parse_id
 
@@ -56,6 +57,7 @@ def _invoice_not_found(customer_id: int, invoice_id: int) -> str:
 
 
 @tool
+@handle_unavailable
 def get_customer_invoices(runtime: ToolRuntime[CustomerContext]) -> str:
     """Get all of the signed-in customer's invoices, most recent first.
 
@@ -81,6 +83,7 @@ def get_customer_invoices(runtime: ToolRuntime[CustomerContext]) -> str:
 
 
 @tool
+@handle_unavailable
 def get_purchased_tracks(runtime: ToolRuntime[CustomerContext]) -> str:
     """Get every track the signed-in customer has bought, highest unit price first.
 
@@ -117,6 +120,7 @@ def get_purchased_tracks(runtime: ToolRuntime[CustomerContext]) -> str:
 
 
 @tool
+@handle_unavailable
 def get_invoice_support_rep(
     invoice_id: str, runtime: ToolRuntime[CustomerContext]
 ) -> str:
@@ -160,6 +164,7 @@ def get_invoice_support_rep(
 
 
 @tool
+@handle_unavailable
 def get_invoice_line_items(
     invoice_id: str, runtime: ToolRuntime[CustomerContext]
 ) -> str:

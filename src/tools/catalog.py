@@ -7,6 +7,7 @@ from langchain_core.tools import tool
 from rapidfuzz import fuzz, process, utils
 
 from src.db.database import execute_query
+from src.resilience import handle_unavailable
 from src.tools.responses import invalid_input, not_found, parse_id
 
 # Minimum token_sort_ratio score (0-100) for a fuzzy match.
@@ -146,6 +147,7 @@ def _find_by_name(sql: str, name: str) -> list[dict]:
 
 
 @tool
+@handle_unavailable
 def search_albums_by_artist(artist_name: str) -> str:
     """Search the store's albums by artist name. Spelling can be approximate.
 
@@ -185,6 +187,7 @@ def search_albums_by_artist(artist_name: str) -> str:
 
 
 @tool
+@handle_unavailable
 def search_songs_by_title(title: str) -> str:
     """Search the store's songs by title. Spelling can be approximate.
 
@@ -226,6 +229,7 @@ def search_songs_by_title(title: str) -> str:
 
 
 @tool
+@handle_unavailable
 def search_tracks_by_artist(artist_name: str) -> str:
     """List an artist's tracks. Spelling of the name can be approximate.
 
@@ -279,6 +283,7 @@ def search_tracks_by_artist(artist_name: str) -> str:
 
 
 @tool
+@handle_unavailable
 def browse_songs_by_genre(genre: str) -> str:
     """Show sample songs in a genre, each by a different artist.
 
@@ -321,6 +326,7 @@ def browse_songs_by_genre(genre: str) -> str:
 
 
 @tool
+@handle_unavailable
 def get_track_details(track_id: str) -> str:
     """Get the full details of one track by its ID.
 
