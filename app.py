@@ -1,9 +1,10 @@
 """Chat UI for the music catalog agent.
 
-Run with `python app.py`. The UI only sends messages to the agent built in
+Run with `python app.py -cli` (terminal) or `python app.py -ui` (Gradio). The UI only sends messages to the agent built in
 src/agents/graph.py. It never calls a tool itself. It needs an API key in .env.
 """
 
+import argparse
 import sys
 
 import gradio as gr
@@ -109,7 +110,16 @@ class DigitalMusicAssistant:
             answer = self.query(user_input)
             print(f"\n Assistant: {answer}")
 
-def main() -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Digital Music Store Assistant")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("-cli", action="store_true", help="chat in the terminal")
+    mode.add_argument("-ui", action="store_true", help="launch the Gradio web UI")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     health = verify_database()
     if not health.ok:
         print(f"Database check failed: {health.error}", file=sys.stderr)
@@ -123,8 +133,11 @@ def main() -> int:
         return 1
 
     assistance = DigitalMusicAssistant(settings)
-    assistance.loop()
+    if args.ui:
+        assistance.build_ui().launch()
+    else:
+        assistance.loop()
     return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
