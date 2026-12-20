@@ -5,6 +5,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import tools_condition
 
+from src.agents.formatter import formatter_node
 from src.agents.music_catalog import music_catalog_node
 from src.agents.orchistrator import orchistrator_node
 from src.agents.invoice import invoice_node
@@ -23,6 +24,8 @@ def build_music_agent():
     graph.add_node("orchestrator", orchistrator_node)
     graph.add_node("music_catalog", music_catalog_node)
     graph.add_node("invoice", invoice_node)
+    # Q: the quarantined LLM. It reads the workers' full tool results.
+    graph.add_node("formatter", formatter_node)
     graph.add_node("synthesizer", synthesizer_node)
     graph.add_edge(START, "verification")
     graph.add_edge("verification", "orchestrator")
