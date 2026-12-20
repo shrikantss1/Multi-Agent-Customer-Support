@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
 
     assistance = DigitalMusicAssistant(settings)
     if args.ui:
-        assistance.build_ui().launch()
+        assistance.build_ui().launch(server_port=settings.port)
     else:
         assistance.loop()
     return 0

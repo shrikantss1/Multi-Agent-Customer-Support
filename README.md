@@ -28,15 +28,31 @@ Requires Python 3.12.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env        # then set OPENAI_API_KEY and LLM_MODEL
-python app.py               # terminal chat
+python app.py -cli          # terminal chat
+python app.py -ui           # web chat UI (Gradio)
 ```
+
+`app.py` needs exactly one of the two flags and prints a usage error without
+one.
 
 On first run the Chinook SQL script is downloaded once into `data/` and loaded
 into an in-memory SQLite database. `app.py` checks the database (tables and row
 counts) before it starts.
 
-`DigitalMusicAssistant` in `app.py` also has a Gradio chat UI (`build_ui()`),
-but `main()` currently starts only the terminal loop.
+### Web UI
+
+`python app.py -ui` builds the Gradio chat (`build_ui()`) and launches it. Open
+the URL it prints, by default <http://127.0.0.1:7860>. Set `PORT` in `.env` to
+use another port.
+
+- The UI runs the same agent as the terminal chat. It only sends messages to
+  the graph and never calls a tool itself.
+- Each browser session gets its own `thread_id`, so conversations do not mix.
+  Clearing the chat starts a new thread.
+- If the invoice agent asks you to verify yourself (email, phone number or
+  customer ID), type the answer as your next message and the run resumes.
+- Two example questions are shown under the chat box.
+- Errors appear in the chat as a short message instead of stopping the app.
 
 ## Graph hierarchy
 
@@ -282,7 +298,7 @@ All tools return JSON with a `status` (`ok`, `not_found`, `ambiguous`,
 ## Project layout
 
 ```text
-app.py                      chat assistant (terminal loop, Gradio chat function)
+app.py                      chat assistant (-cli terminal loop, -ui Gradio chat)
 src/
   config.py                 settings from .env, shared `llm`
   schemas.py                UserInput: the identifier extracted from a message
@@ -337,8 +353,8 @@ verified customer ID), so they need no API key.
 
 ## Known limits
 
-- The terminal loop is the only entry point `main()` starts. The Gradio UI is
-  built by `build_ui()` but not launched.
+- The Gradio UI binds to the local machine only and has no login. It is meant
+  for local use, not for exposing to the internet.
 - The checkpointer and the default memory store are in memory, so conversations
   and saved preferences are lost on restart. `build_music_agent(store=...)`
   accepts a persistent store.
