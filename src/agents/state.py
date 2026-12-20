@@ -61,6 +61,9 @@ class MusicStoreState(VerificationState):
     # Set by the orchestrator; absent until it has run.
     tasks: NotRequired[list[dict]]
     requires_synthesis: bool
+    # Set by load_memory: the customer's saved preferences as one string, such
+    # as "Music Preferences: rock, AC/DC". Empty if none or not verified.
+    user_preferences: NotRequired[str]
     agent_results: Annotated[list[dict], agent_results_reducer]
     final_answer: str | None
 
@@ -94,3 +97,5 @@ class WorkerInput(TypedDict):
     user_query: str
     # The verified customer, copied from MusicStoreState. Absent if not verified.
     customer_id: NotRequired[int | None]
+    # The customer's saved preferences as one string. Absent or empty if none.
+    user_preferences: NotRequired[str]

@@ -1,8 +1,16 @@
 
 
 
+from langchain.messages import AIMessage
+
 from src.agents.state import MusicStoreState
 from src.config import llm
+
+
+def _reply(answer: str) -> dict:
+    """The final answer, also added to the conversation so later nodes and turns see it."""
+    return {"final_answer": answer, "messages": [AIMessage(content=answer)]}
+
 
 def synthesizer_node(state: MusicStoreState):
     """Merge results from one or more agents into a single user-facing reply."""
@@ -10,10 +18,10 @@ def synthesizer_node(state: MusicStoreState):
     user_query = state.get("user_query", "")
 
     if not results:
-        return {"final_answer": "Sorry, I couldn't process that request. Please try again."}
+        return _reply("Sorry, I couldn't process that request. Please try again.")
 
     if len(results) == 1:
-        return {"final_answer": results[0]["response"]}
+        return _reply(results[0]["response"])
 
     parts = "\n\n".join(
         f"[{r['source'].upper()}]:\n{r['response']}" for r in results
@@ -28,4 +36,4 @@ def synthesizer_node(state: MusicStoreState):
     )
 
     merged = llm.invoke(prompt)
-    return {"final_answer": merged.text}
+    return _reply(merged.text)

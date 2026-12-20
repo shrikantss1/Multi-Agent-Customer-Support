@@ -12,6 +12,7 @@ in the database cannot make the agents do something they should not.
 - [Graph hierarchy](#graph-hierarchy)
 - [How a request flows](#how-a-request-flows)
 - [Prompt-injection defence](#prompt-injection-defence)
+- [Memory](#memory)
 - [Tool resilience](#tool-resilience)
 - [Tools](#tools)
 - [Project layout](#project-layout)
@@ -47,7 +48,11 @@ conversation is kept per `thread_id`.
 flowchart TD
     U([Customer message]) --> V
 
-    V["verification<br/><i>sets customer_id in code</i>"] --> O
+    V["verification<br/><i>sets customer_id in code</i>"] --> LM
+
+    LM["load_memory<br/><i>saved preferences → user_preferences</i>"] --> O
+    ST[("memory store<br/>UserProfile per customer")]
+    ST -.-> LM
 
     O["orchestrator (Q)<br/><i>no tools · structured output</i><br/>routes to 1 or 2 agents"]
 
@@ -55,7 +60,7 @@ flowchart TD
     O -- "Send (task)" --> I
 
     subgraph W1 [music_catalog worker]
-        M["P agent: music_catalog<br/><i>catalog tools</i>"]
+        M["P agent: music_catalog<br/><i>catalog tools · saved preferences<br/>in system prompt</i>"]
     end
     subgraph W2 [invoice worker]
         I["P agent: invoice<br/><i>invoice tools · CustomerContext</i>"]
@@ -70,7 +75,11 @@ flowchart TD
     F --> S
 
     S["synthesizer<br/><i>1 reply: pass through<br/>2 replies: merge with the LLM</i>"]
-    S --> E([final_answer to the customer])
+    S --> CM
+
+    CM["create_memory<br/><i>last 10 messages → UserProfile (LLM)<br/>set union, never removes</i>"]
+    CM -.-> ST
+    CM --> E([final_answer to the customer])
 ```
 
 The same hierarchy as a tree, with what runs inside each node:
@@ -83,13 +92,17 @@ build_music_agent()                      StateGraph(MusicStoreState)
 |     look it up in SQL -> customer_id + verification_status
 |     does nothing once a customer is verified
 |
++-- load_memory                          src/agents/memory.py
+|     saved UserProfile -> "Music Preferences: ..." in user_preferences
+|     empty if the customer is not verified
+|
 +-- orchestrator  (Q)                    src/agents/orchistrator.py
 |     LLM with structured output -> ClassificationResult
 |     1 task per agent, never more; fans out with Send
 |
 +-- music_catalog  (P)                   src/agents/music_catalog.py
-|     create_agent(tools=CATALOG_TOOLS)
-|       middleware: QuarantineMiddleware, ToolCallLimitMiddleware
+|     create_agent(tools=CATALOG_TOOLS, context=MusicContext)
+|       middleware: personalize (adds saved preferences), QuarantineMiddleware, ToolCallLimitMiddleware
 |     run_worker(...) -> WorkerOutput, sent on to formatter
 |
 +-- invoice  (P)                         src/agents/invoice.py
@@ -105,6 +118,10 @@ build_music_agent()                      StateGraph(MusicStoreState)
 +-- synthesizer                          src/agents/synthesizer.py
       1 result -> returned as is
       2 results -> merged into one reply by the LLM
+|
++-- create_memory                        src/agents/memory.py
+      LLM extracts stated preferences (UserProfile), merged by set union
+      nothing new -> nothing written
 ```
 
 P is the **privileged** model (has tools). Q is the **quarantined** model (no
@@ -120,6 +137,7 @@ tools). See [Prompt-injection defence](#prompt-injection-defence).
 | `user_query` | caller, orchestrator | The question for the current agent. |
 | `customer_id` | verification (or the invoice node) | The verified customer. Only code sets it, never the model. |
 | `verification_status` | verification | `verified`, `not_found`, `ambiguous`, `no_identifier` or `invalid`. |
+| `user_preferences` | load_memory (and create_memory) | The customer's saved preferences as one string. Empty if none or not verified. |
 | `tasks`, `requires_synthesis` | orchestrator | What was routed and whether a merge is needed. |
 | `agent_results` | formatter (or invoice, on failure) | One reply per agent. A reducer appends them and an empty update resets the list. |
 | `final_answer` | synthesizer | The reply for the customer. |
@@ -129,16 +147,20 @@ tools). See [Prompt-injection defence](#prompt-injection-defence).
 1. **Verification** looks for one customer ID, email address or phone number in
    the message. It runs the lookup in code. Zero matches, several matches or
    no identifier never stops the run: catalog questions need no account.
-2. **Orchestrator** classifies the message into one task per agent that is
+2. **Load memory** reads the verified customer's saved preferences into
+   `user_preferences` (see [Memory](#memory)).
+3. **Orchestrator** classifies the message into one task per agent that is
    needed (`music_catalog`, `invoice`, or both) and sends each task out in
    parallel.
-3. **Workers (P)** run a tool-calling agent on their task. The invoice worker
+4. **Workers (P)** run a tool-calling agent on their task. The invoice worker
    asks the customer to verify first if `customer_id` is missing (human in the
    loop with `interrupt`, up to 3 tries). While the run is paused, `app.py`
    treats the customer's next message as the answer and resumes the run.
-4. **Formatter (Q)** writes the customer's reply from the workers' full tool
+5. **Formatter (Q)** writes the customer's reply from the workers' full tool
    results.
-5. **Synthesizer** returns the one reply, or merges two into a single answer.
+6. **Synthesizer** returns the one reply, or merges two into a single answer.
+7. **Create memory** saves any preferences the customer stated in this
+   exchange.
 
 ## Prompt-injection defence
 
@@ -195,6 +217,26 @@ wrappers and are the next candidates.
 - **Tool names are checked** against the registry (`src/tools/registry.py`).
 - **Strict structured output** for routing and for identifier extraction.
 
+## Memory
+
+A verified customer's stated music tastes are kept between conversations.
+
+- `UserProfile` ([`src/memory.py`](src/memory.py)) is the schema: one list,
+  `music_preferences`. It is stored in a LangGraph store under the customer's
+  verified ID, so nothing is saved for an unverified customer.
+- `load_memory` runs after verification. It writes the saved profile into the
+  state as one string, `user_preferences`, such as
+  `Music Preferences: rock, AC/DC, jazz`. The orchestrator passes it to the
+  catalog worker, whose system prompt adds it as tagged, untrusted data.
+- `create_memory` runs after the synthesizer. It gives the last 10 messages
+  to the LLM (structured output, `UserProfile`) and merges the answer into the
+  saved profile with a set union (case-insensitive). Nothing is removed or
+  overwritten, and nothing is written when nothing new is found.
+- The extraction prompt saves statements ("I love rock") and ignores questions
+  and requests ("Do you have rock?"), dislikes, other people's tastes and
+  anything the assistant said.
+- A failure in either node is logged and the reply is unaffected.
+
 ## Tool resilience
 
 [`src/resilience.py`](src/resilience.py) wraps `execute_query`, so every tool
@@ -245,6 +287,7 @@ src/
   config.py                 settings from .env, shared `llm`
   schemas.py                UserInput: the identifier extracted from a message
   verification.py           verify node: extract an identifier, look it up
+  memory.py                 UserProfile, profile store helpers, extraction prompt
   quarantine.py             dual LLM: redaction, middleware, worker output, Q reply
   prompts.py                untrusted-text tagging and shared rules
   resilience.py             timeout, retry with backoff, circuit breaker
@@ -255,6 +298,7 @@ src/
     music_catalog.py        catalog worker (P)
     invoice.py              invoice worker (P), with human-in-the-loop verification
     formatter.py            reply writer (Q)
+    memory.py               load_memory and create_memory nodes
     synthesizer.py          merges replies
   tools/                    catalog, invoices, registry, context, responses
   db/database.py            Chinook loader, execute_query, health check
@@ -295,7 +339,9 @@ verified customer ID), so they need no API key.
 
 - The terminal loop is the only entry point `main()` starts. The Gradio UI is
   built by `build_ui()` but not launched.
-- The checkpointer is in memory, so conversations are lost on restart.
+- The checkpointer and the default memory store are in memory, so conversations
+  and saved preferences are lost on restart. `build_music_agent(store=...)`
+  accepts a persistent store.
 - The dual-LLM split adds one model call per request that uses tools.
 - The workers cannot reason over free text in tool results (for example, picking
   the closest album name). IDs, numbers and dates are visible to them, and the
